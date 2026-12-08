@@ -1467,7 +1467,7 @@ def main():
         selected = [f"{label}: {st.session_state.get('saved_filters', {}).get(key, 'All')}" for label, key in FILTER_FIELDS]
         st.caption(" · ".join(selected))
         if latest.empty:
-            st.warning("No supported latest forecasts match. Older history may still be available. Use Change selection for another food or area.")
+            st.warning("No supported latest forecasts match. Older history may still be available. Use Change food or area for another selection.")
     week = pd.Timestamp(entry["latest_complete_week"])
     with st.container(border=True):
         dates = st.columns(2)
