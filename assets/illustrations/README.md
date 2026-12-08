@@ -1,0 +1,1 @@
+Original HargaLens vector illustrations, created for this repository on 8 December 2026. No external photos, fonts or remote image requests. These are decorative illustrations, not observed prices, maps or result evidence.

@@ -319,13 +319,19 @@ def filter_data(history, latest):
         def reset_filters():
             for key in ["state", "district", "project_group", "item", "premise_type"]:
                 st.session_state.pop(key, None)
+            st.session_state["saved_filters"] = {}
         st.button("Reset filters", on_click=reset_filters, width="stretch")
         chosen = history
         forecasts = latest
         for label, column in [("State", "state"), ("District", "district"), ("Food group", "project_group"),
                               ("Item", "item"), ("Shop type", "premise_type")]:
             options = sorted(chosen[column].dropna().unique().tolist())
-            selection = st.selectbox(label, ["All"] + options, key=column)
+            choices = ["All"] + options
+            saved = st.session_state.get("saved_filters", {}).get(column, "All")
+            if column not in st.session_state or st.session_state[column] not in choices:
+                st.session_state[column] = saved if saved in choices else "All"
+            selection = st.selectbox(label, choices, key=column)
+            st.session_state.setdefault("saved_filters", {})[column] = selection
             if selection != "All":
                 chosen = chosen.loc[chosen[column].eq(selection)]
                 forecasts = forecasts.loc[forecasts[column].eq(selection)]
@@ -394,7 +400,7 @@ def snapshot_headline(latest, week, can_navigate):
                "Counts depend on monitoring coverage; this is not a population-risk ranking.")
     if can_navigate:
         def open_map():
-            st.session_state["dashboard_tab"] = "Price map & playback"
+            navigate("Price Map & Playback")
         st.button("Explore recorded prices on the map", key="snapshot_open_map", on_click=open_map,
                   help="Opens Price map & playback with your current filters. Map colours show observed prices, not alert counts.")
     else:
@@ -695,7 +701,7 @@ def prediction_summary(row, model):
         st.markdown("**2 · What the model flags for the following week**")
         st.caption(date_span(week + pd.Timedelta(days=7), row.next_week_end))
         st.metric("Next-week signal", "Alert to review" if row.predicted_surge else "No alert raised")
-        st.write(f"Saved surge score: **{row.model_score:.3f}** · Alert cutoff: **{model['score_cutoff']:.3f}**.")
+        st.write(f"Review score: **{row.model_score:.3f}** · Alert cutoff: **{model['score_cutoff']:.3f}**.")
         st.caption("The alert concerns a possible rise of at least 10% in next week's median, not an exact future RM price.")
     pattern = "Flagged for review" if row.is_anomaly else "Not flagged"
     st.caption(f"Separate anomaly detector: {pattern}. This describes observed price behaviour, not the following week's outcome.")
@@ -711,16 +717,16 @@ def explain_case(row, explanations, units):
     case = case.iloc[0]
     values = pd.Series({name.removeprefix("shap__"): float(case[name]) for name in case.index if name.startswith("shap__")})
     st.write(shap_summary(values))
-    st.caption("Orange raises the model output; blue lowers it. Longer bars mean larger contributions, not economic causes.")
+    st.caption("Orange raises the model output; blue lowers it. These contributions explain the model’s score, not the economic causes of price changes.")
     largest = values.abs().nlargest(8).index
     shown = values.loc[largest].rename(index=FEATURE_NAMES).copy()
     shown.loc["Other features (combined)"] = values.drop(largest).sum()
     shown = shown.iloc[::-1]
-    fig, ax = plt.subplots(figsize=(8, 3.7))
+    fig, ax = plt.subplots(figsize=(10, 4.1))
     ax.barh(shown.index, shown.values, color=np.where(shown.values >= 0, "#ca681b", "#267b9b"))
     ax.axvline(0, color="#899397", linewidth=0.7)
     ax.set_xlabel("← Lowers model output     |     Raises model output →")
-    fig.tight_layout()
+    fig.subplots_adjust(left=.38, right=.98, bottom=.18, top=.97)
     st.pyplot(fig)
     plt.close(fig)
     feature_rows = []
@@ -739,7 +745,7 @@ def explain_case(row, explanations, units):
         st.caption(f"Baseline {case.base_value:.3f} + contributions = raw output {case.raw_output:.3f}; surge score {case.model_score:.3f}. Units: {units}.")
 
 
-def prediction_explorer(latest, explanations, model, units):
+def prediction_explorer(latest, explanations, model, units, history=None):
     st.subheader("Understand a prediction")
     st.write("Choose an item and location to separate its recorded price, next-week signal and saved SHAP explanation.")
     if latest.empty:
@@ -760,8 +766,23 @@ def prediction_explorer(latest, explanations, model, units):
     selected = st.selectbox("Choose a prediction to understand", list(labels),
                             format_func=lambda value: labels[value], key="explanation_case")
     row = cases.loc[cases.forecast_id.eq(selected)].iloc[0]
+    st.subheader(row["item"])
+    st.caption(f"{row.state} / {row.district} · {row.premise_type} · Per {row.unit}")
     prediction_summary(row, model)
     explain_case(row, explanations, units)
+    if history is not None:
+        with st.expander("Observation support and recent price history", expanded=True):
+            st.write(f"{int(row.record_count)} price records · {int(row.premise_count)} shops · {int(row.observed_days)} observed days in the selected week.")
+            week = pd.Timestamp(row.week_start)
+            past = history.loc[history[SERIES].eq(row[SERIES]).fillna(False).all(axis=1)
+                               & history.week_start.le(week)].sort_values("week_start")
+            calendar = pd.date_range(week - pd.Timedelta(weeks=11), week, freq="W-MON")
+            prices = past.set_index("week_start").weekly_median_price.reindex(calendar)
+            if prices.notna().any():
+                price_history_chart(prices, row.unit, height=2.8)
+            else:
+                st.info("No saved eligible history is available for this case.")
+            st.caption("Recorded medians for this case. Gaps stay blank; changing shops can affect the median.")
 
 
 def explore_series(history, latest, explanations, week, units, model=None):
@@ -802,7 +823,7 @@ def explore_series(history, latest, explanations, week, units, model=None):
     change = row.get("weekly_price_change_pct", np.nan)
     delta = f"{change:+.1f}% from the preceding week (observed)" if pd.notna(change) else None
     cols[0].metric("Weekly median", f"RM {row.weekly_median_price:.2f}", delta=delta, delta_color="inverse")
-    cols[1].metric("Next-week surge score", f"{row.model_score:.3f}", help="Higher means greater review priority, not a verified event probability.")
+    cols[1].metric("Review score", f"{row.model_score:.3f}", help="Higher means greater review priority, not a verified event probability.")
     cols[2].metric("Next-week alert", "Review" if row.predicted_surge else "No alert raised")
     cols[3].metric("Unusual pattern", "Flagged" if row.is_anomaly else "Not flagged")
     st.caption(f"Unit: {row.unit}. Observed {date_span(row.week_start, pd.Timestamp(row.week_start) + pd.Timedelta(days=6))}: "
@@ -1215,90 +1236,159 @@ def model_and_coverage(entry, latest, history):
         st.code(f"Forecast version: {model['version']}\nCheckpoint: {model['sha256']}\nAnomaly reference: {entry['anomaly_model']['reference_period']}")
 
 
+PAGES = ["Home", "Explore Local Prices", "Price Map & Playback", "Understand a Prediction", "How It Works"]
+
+
+def navigate(page):
+    st.session_state["page"] = page
+    if page != "Price Map & Playback":
+        st.session_state["price_playing"] = False
+        st.session_state["playback_timer_active"] = False
+
+
+def home_page():
+    with st.container(key="home_hero"):
+        words, picture = st.columns([1.05, 1], gap="large", vertical_alignment="center")
+        with words:
+            st.markdown('<p class="eyebrow">MALAYSIA · FOOD PRICE EXPLORER</p>', unsafe_allow_html=True)
+            st.title("HargaLens")
+            st.markdown("### Explore local food prices and review possible next-week surges.")
+            st.write("Explore recorded prices, review model-generated signals and understand the information behind each prediction.")
+            st.button("Explore Local Prices", type="primary", on_click=navigate, args=(PAGES[1],), key="hero_explore")
+            st.button("How It Works", on_click=navigate, args=(PAGES[4],), key="hero_evidence")
+        with picture:
+            st.image(str(REPOSITORY / "assets/illustrations/market.svg"), caption="An illustrated Malaysian market • HargaLens")
+    st.markdown("### A clearer view, from price to context")
+    descriptions = [
+        ("prices.svg", PAGES[1], "Find recorded prices and review signals for selected foods and locations.", "Explore Prices"),
+        ("map.svg", PAGES[2], "Explore district prices over time and compare two locations.", "Open Price Map"),
+        ("explanation.svg", PAGES[3], "Inspect a saved prediction and the inputs contributing to its score.", "Review a Prediction"),
+        ("evidence.svg", PAGES[4], "Understand the signals, model results, coverage and limitations.", "View the Evidence"),
+    ]
+    for offset in (0, 2):
+        for col, (image, title, description, button) in zip(st.columns(2, gap="medium"), descriptions[offset:offset + 2]):
+            with col, st.container(border=True):
+                st.image(str(REPOSITORY / "assets/illustrations" / image))
+                st.subheader(title)
+                st.write(description)
+                st.button(button, key="home_" + image, on_click=navigate, args=(title,), width="stretch")
+    with st.container(border=True):
+        st.markdown("**Choose an area → Explore prices and signals → Inspect a case**")
+        st.caption("Review alerts concern next week. Unusual-pattern flags concern observed behaviour. Both are prompts to investigate.")
+
+
+def evidence_page(run, entry, manifest, latest, history, importance):
+    st.subheader("What the dashboard tells you")
+    st.markdown("**Recorded price:** the middle price recorded for that item, district, shop type and week.\n\n"
+                "**Alert to review:** the model flags a possible price rise of at least 10% next week. Some alerts will be wrong, and some rises will be missed.\n\n"
+                "**Unusual pattern:** a separate check found unusual recent price behaviour. It is not a forecast or proof of an error.\n\n"
+                "**Grey map area:** there is not enough comparable recorded data. It does not mean prices are low or stable.")
+    st.caption("This is a historical research demonstration, not a live warning service. No alert does not guarantee a stable price.")
+    try:
+        test_evaluation_summary(run, entry["forecast_model"], manifest)
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        st.warning(f"Saved test results could not be verified: {error}")
+    global_explanation(importance)
+    with st.expander("Model results and research details"):
+        model_and_coverage(entry, latest, history)
+    with st.expander("Reading scores, explanations and missing prices"):
+        st.write("Review scores prioritise investigation; they are not verified probabilities. An alert is not a guaranteed rise, "
+                 "and no alert does not guarantee a stable price. SHAP explains the classifier's output, not economic causes "
+                 "or the separate anomaly detector. Missing and excluded weeks stay blank; changing shops and sparse "
+                 "observations can affect local medians.")
+
+
 def main():
     st.set_page_config(page_title="HargaLens | Local food prices", page_icon=str(LOGO), layout="wide")
     st.logo(str(LOGO), size="large", icon_image=str(LOGO))
     st.markdown("""<style>
-        .block-container {max-width: 1400px; padding-top: 1.5rem;}
-        [data-testid="stMain"] {background-image: linear-gradient(180deg, rgba(8, 127, 140, .04), transparent 420px);}
-        [data-testid="stSidebar"] {border-right: 1px solid rgba(128, 128, 128, .15);}
-        [data-testid="stCaptionContainer"] {color: inherit; opacity: .85;}
-        [data-testid="stMetric"] {background: rgba(8, 127, 140, .07); padding: 1rem; border-radius: .8rem; border: 1px solid rgba(128, 128, 128, .2); border-top: 3px solid #087f8c;}
+        .stApp {background: #f7faf9; color: #183b3b;}
+        .block-container {max-width: 1360px; padding-top: 4rem; padding-bottom: 3rem;}
+        [data-testid="stSidebar"] {background: #edf4f1; border-right: 1px solid #dce7e1;}
+        h1, h2, h3 {color: #153e3c; letter-spacing: -.025em;}
+        h1 {font-weight: 750;}
+        .eyebrow {font-size: .75rem; letter-spacing: .15em; font-weight: 700; color: #38716b;}
+        .st-key-home_hero {background: #e5f0e9; border: 1px solid #d5e4da; border-radius: 24px; padding: 2rem; margin-bottom: 1.5rem;}
+        [data-testid="stVerticalBlockBorderWrapper"] {border-radius: 16px;}
+        [data-testid="stMetric"] {background: white; padding: 1rem; border-radius: 14px; border: 1px solid #dce7e1; border-top: 3px solid #087f8c; box-shadow: 0 3px 12px #183b3b06;}
+        [data-testid="stButton"] button {border-radius: 10px; min-height: 2.7rem;}
         [data-testid="stButton"] button[kind="primary"] {background: #087f8c; border-color: #087f8c; color: white;}
+        [data-testid="stCaptionContainer"], [data-testid="stCaptionContainer"] p {color: #49645e; opacity: 1;}
         .signal {display: inline-block; border-radius: 999px; padding: .25rem .65rem; font-size: .8rem; font-weight: 600; margin-bottom: .35rem;}
         .signal-review {color: #804500; background: #fff0cf;}
         .signal-monitor {color: #075964; background: #e0f4f2;}
         .signal-unusual {color: #65358d; background: #f0e7fa;}
-        h1, h2, h3 {letter-spacing: -.025em;}
         @media (max-width: 640px) {
-            .block-container {padding-top: 5rem;}
-            .st-key-snapshot_metrics [data-testid="stHorizontalBlock"] {flex-wrap: wrap;}
-            .st-key-snapshot_metrics [data-testid="stColumn"] {flex: 1 1 calc(50% - .5rem); min-width: 0 !important;}
+            .block-container {padding: 4rem 1rem 2rem;}
+            .st-key-home_hero {padding: 1rem;}
+            [data-testid="stHorizontalBlock"] {flex-wrap: wrap;}
+            [data-testid="stColumn"] {min-width: min(100%, 280px) !important; flex: 1 1 280px;}
         }
-        </style>""", unsafe_allow_html=True)
-    mark, wordmark = st.columns([1, 10], vertical_alignment="center")
-    with mark:
-        st.image(str(LOGO), width=82)
-    with wordmark:
-        st.title("HargaLens")
-        st.caption("See local prices clearly. · Your Malaysian food price watch")
+    </style>""", unsafe_allow_html=True)
+    with st.sidebar:
+        st.markdown("## HargaLens")
+        st.caption("Your local food price watch")
+        page = st.radio("Navigate", PAGES, key="page", on_change=lambda: navigate(st.session_state["page"]))
+        st.divider()
+    if st.session_state.get("rendered_page") != page:
+        # Streamlit retains the main scroll position on widget reruns; new pages start at the top.
+        script = """<script>
+            const main = document.querySelector('[data-testid="stMain"]');
+            if (main) main.scrollTo(0, 0);
+        </script>"""
+        if "unsafe_allow_javascript" in inspect.signature(st.html).parameters:
+            st.html(script, unsafe_allow_javascript=True)
+        else:
+            import streamlit.components.v1 as components
+            components.html(script.replace("document.querySelector", "window.parent.document.querySelector"), height=0)
+        st.session_state["rendered_page"] = page
+    st.info("Historical research demonstration. These are not live warnings.")
+    if page == "Home":
+        home_page()
+    else:
+        st.title(page)
     try:
         run = active_run()
-        with st.spinner("Checking saved dashboard exports…"):
+        with st.spinner("Verifying saved prices, signals and explanations…"):
             entry, manifest, latest, explanations, importance, history = load_exports(str(run), export_signature(run))
-        freshness = snapshot_freshness(entry["latest_complete_week"])
     except (OSError, ValueError, KeyError, TypeError, AssertionError) as error:
         st.error("The saved dashboard inputs are missing or inconsistent. No forecasts were substituted.")
-        st.write("Open Notebook 12 in your project kernel and Run All. It needs the saved forecasting checkpoint and completed Notebook 11 outputs. Do not delete data or restart Notebook 01 just to reopen the dashboard.")
-        st.caption("If you published a refresh in Notebook 13, rerun 13 to verify that saved snapshot. Keep the deployment pointers, archived exports and model inputs; the error details below identify the affected file.")
+        st.write("Use your complete saved project and matching Python kernel. Verify Notebook 12’s export, or Notebook 13 if a refresh was published. Preserve the existing data and checkpoints.")
         with st.expander("Details for troubleshooting"):
             st.code(str(error))
-        st.stop()
+        return
     week = pd.Timestamp(entry["latest_complete_week"])
-    st.info(f"Historical demonstration · Observed week: {date_span(week, week + pd.Timedelta(days=6))} · Forecast week: {date_span(week + pd.Timedelta(days=7), week + pd.Timedelta(days=13))}. These are not live warnings.")
-    refresh = entry.get("refresh")
-    if refresh:
-        scored_at = pd.Timestamp(refresh["generated_at"]).tz_convert("Asia/Kuala_Lumpur").strftime("%d %b %Y, %I:%M %p MYT")
-        st.caption(f"Offline refresh · Scored {scored_at} retrospectively. These were not issued as timely forecasts.")
-    with st.expander("Snapshot dates and coverage"):
-        st.caption(freshness)
+    with st.container(border=True):
+        dates = st.columns(2)
+        dates[0].markdown("**Observed week**  \n" + date_span(week, week + pd.Timedelta(days=6)))
+        dates[1].markdown("**Forecast week**  \n" + date_span(week + pd.Timedelta(days=7), week + pd.Timedelta(days=13)))
+        refresh = entry.get("refresh")
         if refresh:
-            st.warning(f"Offline refresh · Scores generated {scored_at}. Observations were scored retrospectively; these are not archived timely forecasts. Model, cutoff and validation results are unchanged.")
-            st.caption(f"Supported local series before filters: {entry['latest_supported_rows']:,} in this snapshot; "
-                       f"{entry['original_supported_rows']:,} in the original snapshot. Differences describe observation support, "
-                       "not accuracy or population coverage. Check the source audit and Notebook 13's group/state comparison.")
-    history, latest = filter_data(history, latest)
-    with st.container(key="snapshot_metrics"):
-        cols = st.columns(3)
-        for col, label, value, help_text in zip(cols,
-            ["Local prices recorded", "Alerts to review", "Unusual price patterns"],
-            [len(latest), int(latest.predicted_surge.sum()), int(latest.is_anomaly.sum())],
-            ["One item in one district and shop type, with enough data for this saved forecast.",
-             "Cases above the fixed review cutoff for a possible price rise of at least 10% next week. Some alerts will be wrong.",
-             "A separate check found unusual observed prices. This is not a prediction of next week's price."]):
-            col.metric(label, f"{value:,}", help=help_text)
-    # Older supported Streamlit releases keep the existing tabs and a textual map pointer.
-    can_navigate = {"key", "on_change"}.issubset(inspect.signature(st.tabs).parameters)
-    snapshot_headline(latest, week, can_navigate)
-    st.caption("Start with your area in the sidebar. Open Understand a prediction for dates, signals and SHAP explanations; "
-               "use Unusual patterns in the watchlist for anomaly details. Alerts are suggestions to investigate, not certain price rises.")
-    if entry["forecast_model"]["version"] == "longer_2024_2025" or entry["forecast_model"].get("group_evidence"):
-        st.caption("The model works better for some foods than others. See How it works for the evidence and limitations.")
-    with st.expander("First visit? A quick guide"):
-        steps = st.columns(3)
-        steps[0].markdown("**1 · Find your area**")
-        steps[0].write("Use the sidebar to choose your state, district and food item. Counts and charts follow your filters.")
-        steps[1].markdown("**2 · Understand the signal**")
-        steps[1].write("A review alert concerns next week. An unusual-pattern flag concerns observed prices. Either signal needs investigation.")
-        steps[2].markdown("**3 · Check the context**")
-        steps[2].write("Use Understand a prediction for a saved SHAP explanation, or Price map & playback for weekly prices. "
-                       "A missing forecast does not mean prices will stay stable.")
-    if latest.empty:
-        st.warning("No supported latest forecasts match these filters. Older history may still be available. This does not mean no surge risk.")
-    review, local_map, predictions, evidence = st.tabs([
-        "Latest saved prices", "Price map & playback", "Understand a prediction", "How it works"],
-        **({"key": "dashboard_tab", "on_change": "rerun"} if can_navigate else {}))
-    with review:
+            scored_at = pd.Timestamp(refresh["generated_at"]).tz_convert("Asia/Kuala_Lumpur")
+            retrospective = scored_at.tz_localize(None) >= week + pd.Timedelta(days=7)
+            st.caption("Scored " + scored_at.strftime("%d %b %Y, %I:%M %p MYT") +
+                       (" · Retrospective scoring: the forecast period had already begun." if retrospective else " · Offline research snapshot; not a live warning."))
+        else:
+            st.caption("Original saved research snapshot. A verified scoring timestamp is not available in this entry.")
+    if page == "Home":
+        return
+    with st.expander("Snapshot coverage and dates"):
+        st.caption(snapshot_freshness(week))
+        st.write(f"{len(latest):,} supported local series before filters. Coverage describes available observations, not predictive accuracy.")
+    if page in PAGES[1:4]:
+        history, latest = filter_data(history, latest)
+        selected = [f"{label}: {st.session_state.get(key, 'All')}" for label, key in
+                    [("State", "state"), ("District", "district"), ("Food group", "project_group"), ("Item", "item"), ("Shop type", "premise_type")]]
+        st.caption("Current selection · " + " · ".join(selected))
+        if latest.empty:
+            st.warning("No supported latest forecasts match these filters. Broaden your selection; older history may still be available.")
+    if page == PAGES[1]:
+        with st.container(key="snapshot_metrics"):
+            cols = st.columns(3)
+            for col, label, value in zip(cols, ["Supported local series", "Next-week review alerts", "Observed unusual patterns"],
+                                        [len(latest), int(latest.predicted_surge.sum()), int(latest.is_anomaly.sum())]):
+                col.metric(label, f"{value:,}")
+        snapshot_headline(latest, week, True)
         spotlight(history, latest, explanations, entry["forecast_model"], refresh, manifest["protocol"]["units"])
         unusual_cases = review_list(latest, refresh, entry["forecast_model"])
         if unusual_cases is not None:
@@ -1307,34 +1397,17 @@ def main():
             group_overview(latest)
         with st.expander("Find a specific item and location"):
             explore_series(history, latest, explanations, week, manifest["protocol"]["units"], entry["forecast_model"])
-    with local_map:
+    elif page == PAGES[2]:
         playing = st.session_state.get("price_playing", False)
         st.session_state["playback_timer_active"] = playing
-        # Only the map section updates during playback; no models or explanations are computed.
         st.fragment(run_every=1.8 if playing else None)(local_price_explorer)(
             history, latest, week, explanations, manifest["protocol"]["units"], entry["forecast_model"])
-    with predictions:
-        prediction_explorer(latest, explanations, entry["forecast_model"], manifest["protocol"]["units"])
-    with evidence:
-        st.subheader("What the dashboard tells you")
-        st.markdown("**Recorded price:** the middle price recorded for that item, district, shop type and week.\n\n"
-                    "**Alert to review:** the model flags a possible price rise of at least 10% next week. Some alerts will be wrong, and some rises will be missed.\n\n"
-                    "**Unusual pattern:** a separate check found unusual recent price behaviour. It is not a forecast or proof of an error.\n\n"
-                    "**Grey map area:** there is not enough comparable recorded data. It does not mean prices are low or stable.")
-        st.caption("This is a historical research demonstration, not a live warning service. No alert does not guarantee a stable price.")
-        try:
-            test_evaluation_summary(run, entry["forecast_model"], manifest)
-        except (OSError, ValueError, KeyError, TypeError) as error:
-            st.warning(f"Saved test results could not be verified: {error}")
-        global_explanation(importance)
-        with st.expander("Model results and research details"):
-            model_and_coverage(entry, latest, history)
-        with st.expander("Reading scores, explanations and missing prices"):
-            st.write("Review scores prioritise investigation; they are not verified probabilities. An alert is not a guaranteed rise, "
-                     "and no alert does not guarantee a stable price. SHAP explains the classifier's output, not economic causes "
-                     "or the separate anomaly detector. Missing and excluded weeks stay blank; changing shops and sparse "
-                     "observations can affect local medians.")
-    st.caption("HargaLens · Malaysian PriceCatcher · Research prototype. Observed local medians; no affordability benefit has been established.")
+    elif page == PAGES[3]:
+        prediction_explorer(latest, explanations, entry["forecast_model"], manifest["protocol"]["units"], history)
+    elif page == PAGES[4]:
+        evidence_page(run, entry, manifest, latest, history, importance)
+    st.divider()
+    st.caption("HargaLens · Malaysian PriceCatcher · Observed local medians · Research prototype")
 
 
 if __name__ == "__main__":
