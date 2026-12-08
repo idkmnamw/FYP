@@ -352,6 +352,9 @@ def selected_data(history, latest):
 
 def change_selection():
     st.session_state["results_ready"] = False
+    st.session_state.pop("active_case_id", None)
+    st.session_state.pop("case_origin", None)
+    st.session_state.pop("case_section", None)
     st.session_state["price_playing"] = False
     st.session_state["playback_timer_active"] = False
 
@@ -441,68 +444,18 @@ def snapshot_headline(latest, week, can_navigate):
         st.caption("Open Price map & playback below to explore recorded prices with these filters.")
 
 
-def spotlight(history, latest, explanations, model, refresh=None, units="saved model-output units"):
-    """Turn fixed saved results into a readable case story and portable brief."""
-    if latest.empty:
-        return
-    st.subheader("Prices worth a closer look")
-    st.caption("Start with a price story: the three highest-scoring cases in your filters.")
-    candidates = latest.sort_values(["model_score", "forecast_id"], ascending=[False, True]).head(3)
-    if st.session_state.get("spotlight_id") not in candidates.forecast_id.tolist():
-        st.session_state["spotlight_id"] = candidates.iloc[0].forecast_id
-
-    def choose_story(forecast_id):
-        st.session_state["spotlight_id"] = forecast_id
-
-    cards = st.columns(len(candidates))
-    for card, (_, row) in zip(cards, candidates.iterrows()):
-        with card.container(border=True):
-            st.markdown(f"**{row['item']}**")
-            st.caption(f"{row.state} / {row.district} · {row.premise_type}")
-            change = row.get("weekly_price_change_pct", np.nan)
-            delta = f"{change:+.1f}% from the preceding week (observed)" if pd.notna(change) and np.isfinite(change) else None
-            st.metric("Observed weekly price", f"RM {row.weekly_median_price:.2f}", delta=delta, delta_color="inverse",
-                      help="The median of the observed prices. The change compares observed weeks; neither value predicts next week's price.")
-            st.caption(f"Per {row.unit}")
-            observed = pd.Timestamp(row.week_start)
-            st.caption(f"Observed: {date_span(observed, observed + pd.Timedelta(days=6))}")
-            status_class = "signal-review" if row.predicted_surge else "signal-monitor"
-            status_label = "Alert to review" if row.predicted_surge else "No alert raised"
-            st.markdown(f'<span class="signal {status_class}">{status_label}</span>', unsafe_allow_html=True)
-            if row.is_anomaly:
-                st.markdown('<span class="signal signal-unusual">Unusual observed pattern</span>', unsafe_allow_html=True)
-            local = explanations.loc[explanations.cohort.eq("latest") & explanations.explanation_id.eq(row.forecast_id)]
-            if local.empty:
-                st.caption("No saved SHAP explanation for this case.")
-            else:
-                contributions = pd.Series({name.removeprefix("shap__"): float(local.iloc[0][name])
-                                           for name in local.columns if name.startswith("shap__")})
-                st.caption(shap_summary(contributions, compact=True))
-            st.button("Read this price story", key=f"story_{row.forecast_id}", width="stretch",
-                      type="primary" if row.forecast_id == st.session_state["spotlight_id"] else "secondary",
-                      on_click=choose_story, args=(row.forecast_id,))
-
-    row = candidates.loc[candidates.forecast_id.eq(st.session_state["spotlight_id"])].iloc[0]
+def download_case_brief(row, history, explanations, model, refresh=None):
+    """Export the selected saved case; do not calculate a new prediction."""
     week = pd.Timestamp(row.week_start)
     forecast_period = date_span(week + pd.Timedelta(days=7), row.next_week_end)
     status = "Review next week" if row.predicted_surge else "No alert raised"
     pattern = "Flagged as unusual" if row.is_anomaly else "Not flagged as unusual"
     headline = f"{row['item']} · {row.state} / {row.district}"
     coverage = f"{int(row.record_count)} price records from {int(row.premise_count)} shops across {int(row.observed_days)} observed days"
-    st.markdown(f"#### Price story: {headline}")
-    prediction_summary(row, model)
     guidance = group_guidance(row.project_group, model)
     mask = history[SERIES].eq(row[SERIES]).fillna(False).all(axis=1)
     calendar = pd.date_range(week - pd.Timedelta(weeks=11), week, freq="W-MON")
     prices = history.loc[mask].set_index("week_start").weekly_median_price.reindex(calendar)
-    chart, context = st.columns([2, 1], gap="large")
-    with chart:
-        price_history_chart(prices, row.unit, height=2.6, xlabel="Recent weekly medians; gaps remain blank")
-    with context:
-        st.markdown("**Before you act**")
-        st.write(coverage + ".")
-        st.caption("Shop composition and sparse observations can affect local medians.")
-        st.caption("Saved validation study guidance: " + guidance)
     local = explanations.loc[explanations.cohort.eq("latest") & explanations.explanation_id.eq(row.forecast_id)]
     if local.empty:
         drivers = "No cached local explanation is available. No explanation was inferred or substituted."
@@ -513,8 +466,6 @@ def spotlight(history, latest, explanations, model, refresh=None, units="saved m
         strongest = contributions.abs().nlargest(3).index
         drivers = "; ".join(f"{FEATURE_NAMES.get(name, name)} {'raises' if contributions[name] > 0 else 'lowers' if contributions[name] < 0 else 'does not change'} the model output"
                             for name in strongest) + "."
-    with st.expander("Why this next-week score? (SHAP)", expanded=True):
-        explain_case(row, explanations, units)
     # Self-contained HTML can be shared or printed without a running dashboard.
     facts = {"Forecast case ID": row.forecast_id, "Observed week": date_span(week, week + pd.Timedelta(days=6)), "Forecast week": forecast_period,
              "Observed weekly median": f"RM {row.weekly_median_price:.2f} per {row.unit}",
@@ -549,9 +500,9 @@ def spotlight(history, latest, explanations, model, refresh=None, units="saved m
     st.caption("Share the brief or open it in a browser and print it as a PDF. Dates, model identity, support and limitations travel with the case.")
 
 
-def review_list(latest, refresh=None, model=None):
+def review_list(latest, refresh=None, model=None, return_visible=False):
     st.subheader("Your local price watchlist")
-    view = st.radio("Show", ["All monitored prices", "Review alerts", "Unusual patterns", "Priority shortlist"], horizontal=True)
+    view = st.radio("Show", ["All monitored prices", "Review alerts", "Unusual patterns", "Priority shortlist"], horizontal=True, key="watchlist_view")
     shown = latest.sort_values(["model_score", "forecast_id"], ascending=[False, True])
     capacity = None
     eligible_alerts = int(latest.predicted_surge.sum())
@@ -581,7 +532,7 @@ def review_list(latest, refresh=None, model=None):
     table["Study guidance"] = [group_guidance(group, model or version)
                                for group, version in zip(shown.project_group, shown.forecast_model_version)]
     table = table.rename(columns={"project_group": "Food group", "item": "Item", "state": "State", "district": "District",
-        "premise_type": "Shop type", "weekly_median_price": "Weekly median (RM)", "unit": "Unit", "model_score": "Surge score",
+        "premise_type": "Shop type", "weekly_median_price": "Weekly median (RM)", "unit": "Unit", "model_score": "Review score",
         "anomaly_score": "Anomaly score",
         "predicted_surge": "Next-week alert", "is_anomaly": "Unusual pattern", "has_cached_explanation": "Explanation"})
     show_details = st.checkbox("Show research details", help="Add model scores, explanation availability and study evidence.")
@@ -591,7 +542,7 @@ def review_list(latest, refresh=None, model=None):
     st.dataframe(display_table, column_order=visible_columns, hide_index=True, width="stretch", height=380, column_config={
         "Weekly median (RM)": st.column_config.NumberColumn(format="%.2f", help="The middle observed price this week, per listed unit. This is not the cheapest available price."),
         "Anomaly score": st.column_config.NumberColumn(format="%.4f", help="Larger means a more unusual observed pattern; this is separate from the next-week surge score."),
-        "Surge score": st.column_config.NumberColumn(format="%.3f", help="The next-week surge model's score, from 0 to 1. Higher scores receive greater review priority; 0.9 is not a verified 90% chance.")})
+        "Review score": st.column_config.NumberColumn(format="%.3f", help="The next-week surge model's score, from 0 to 1. Higher scores receive greater review priority; 0.9 is not a verified 90% chance.")})
     st.caption("A review alert concerns a possible increase of at least 10% next week. An unusual-pattern flag concerns the observed price behaviour. Use both signals to prioritise review.")
     download = table.copy()
     download["Observed week starting"] = shown.week_start.dt.strftime("%Y-%m-%d").to_numpy()
@@ -610,7 +561,7 @@ def review_list(latest, refresh=None, model=None):
         download["Snapshot type"] = refresh["snapshot_type"]
     st.download_button("Download these rows (CSV)", download.to_csv(index=False).encode("utf-8-sig"),
                        file_name="hargalens_price_review.csv", mime="text/csv")
-    return shown if view == "Unusual patterns" else None
+    return shown if return_visible or view == "Unusual patterns" else None
 
 
 def saved_anomaly_cutoff(run, entry, manifest):
@@ -663,13 +614,17 @@ def anomaly_measurements(row):
     })
 
 
-def anomaly_details(cases, history, run, entry, manifest):
+def anomaly_details(cases, history, run, entry, manifest, select_case=True):
     st.subheader("Anomaly details")
     labels = {row.forecast_id: f"{row['item']} · {row.state} / {row.district} · {row.premise_type} · {row.unit}"
               for _, row in cases.iterrows()}
-    case_id = st.selectbox("Choose an unusual pattern to inspect", list(labels),
-                           format_func=lambda value: labels[value], key="anomaly_case")
-    row = cases.loc[cases.forecast_id.eq(case_id)].iloc[0]
+    if select_case:
+        case_id = st.selectbox("Choose an unusual pattern to inspect", list(labels),
+                               format_func=lambda value: labels[value], key="anomaly_case")
+        row = cases.loc[cases.forecast_id.eq(case_id)].iloc[0]
+    else:
+        row = cases.iloc[0]
+        case_id = row.forecast_id
     week = pd.Timestamp(row.week_start)
     st.caption(f"Observed week: {date_span(week, week + pd.Timedelta(days=6))}. "
                "This flag concerns observed price behaviour, separately from the next-week surge alert.")
@@ -685,8 +640,10 @@ def anomaly_details(cases, history, run, entry, manifest):
     cols[1].metric("Frozen anomaly cutoff", "Unavailable" if cutoff is None else f"{cutoff:.4f}")
     cols[2].metric("Observed weekly median", f"RM {row.weekly_median_price:.2f} / {row.unit}")
     if cutoff is not None:
-        st.write(f"The saved score **{row.anomaly_score:.6f}** is above the detector cutoff **{cutoff:.6f}**, "
-                 "so this observed pattern was flagged for investigation.")
+        relation = "above" if row.is_anomaly else "at or below"
+        status = "flagged for investigation" if row.is_anomaly else "not flagged"
+        st.write(f"The saved score **{row.anomaly_score:.6f}** is {relation} the detector cutoff **{cutoff:.6f}**, "
+                 f"so this observed pattern was {status}.")
     st.caption("Larger anomaly scores indicate more unusual patterns; they are not probabilities. "
                "A score strictly above the saved detector cutoff is flagged. This cutoff is separate from the 10% next-week surge definition.")
     if cutoff is None:
@@ -779,47 +736,136 @@ def explain_case(row, explanations, units):
         st.caption(f"Baseline {case.base_value:.3f} + contributions = raw output {case.raw_output:.3f}; surge score {case.model_score:.3f}. Units: {units}.")
 
 
-def prediction_explorer(latest, explanations, model, units, history=None):
-    st.subheader("Understand a prediction")
-    st.write("Choose an item and location to separate its recorded price, next-week signal and saved SHAP explanation.")
-    if latest.empty:
-        st.info("No saved predictions match your sidebar filters. Broaden the filters to choose a case.")
+CASE_SECTIONS = ["Signal summary", "Why this score?", "Price history", "Unusual pattern", "Export case"]
+EXPLORE_VIEWS = ["Browse prices", "Review watchlist", "Price history", "Food-group overview"]
+
+
+def open_case(case_id, source, section="Signal summary"):
+    origin = {"page": st.session_state.get("page", PAGES[1]), "label": source,
+              "filters": dict(st.session_state.get("saved_filters", {})),
+              "widgets": {key: st.session_state[key] for key in
+                          ["explore_view", "watchlist_view", "review_capacity", "history_series", "history_window", "watchlist_case", "browse_case"]
+                          if key in st.session_state}}
+    if st.session_state.get("page") == PAGES[3] and st.session_state.get("case_origin"):
+        origin = st.session_state["case_origin"]
+    navigate(PAGES[3])
+    st.session_state["results_ready"] = True
+    st.session_state["active_case_id"] = case_id
+    st.session_state["case_section"] = section
+    st.session_state["case_origin"] = origin
+
+
+def back_to_case_list():
+    st.session_state.pop("active_case_id", None)
+    st.session_state.pop("case_section", None)
+
+
+def return_to_case_origin():
+    origin = st.session_state.get("case_origin", {})
+    navigate(origin.get("page", PAGES[1]))
+    st.session_state["results_ready"] = True
+    st.session_state["saved_filters"] = origin.get("filters", {})
+    for key, value in origin.get("widgets", {}).items():
+        st.session_state[key] = value
+
+
+def case_picker(cases, key, source, section="Signal summary"):
+    if cases is None or cases.empty:
         return
-    local_ids = set(explanations.loc[explanations.cohort.eq("latest"), "explanation_id"])
-    available = latest.forecast_id.isin(local_ids)
-    st.caption(f"Saved SHAP explanations: {int(available.sum()):,} of {len(latest):,} cases in your current filters. "
-               "Coverage describes availability, not prediction accuracy.")
-    view = st.radio("Which cases?", ["All cases", "With saved SHAP explanations"], horizontal=True, key="explanation_view")
-    cases = latest.loc[available] if view == "With saved SHAP explanations" else latest
-    if cases.empty:
-        st.info("No saved explanations match these filters. Choose All cases to inspect prices and signals, or broaden the sidebar filters.")
-        return
-    cases = cases.sort_values(["model_score", "forecast_id"], ascending=[False, True])
     labels = {row.forecast_id: f"{row['item']} · {row.state} / {row.district} · {row.premise_type} · {row.unit}"
-              + (" · SHAP available" if row.forecast_id in local_ids else " · SHAP unavailable") for _, row in cases.iterrows()}
-    selected = st.selectbox("Choose a prediction to understand", list(labels),
-                            format_func=lambda value: labels[value], key="explanation_case")
-    row = cases.loc[cases.forecast_id.eq(selected)].iloc[0]
+              for _, row in cases.iterrows()}
+    if st.session_state.get(key) not in labels:
+        st.session_state.pop(key, None)
+    chosen = st.selectbox("Choose a case to inspect", list(labels), format_func=lambda value: labels[value], key=key)
+    st.button("Inspect this case →", key="inspect_" + key, type="primary",
+              on_click=open_case, args=(chosen, source, section))
+
+
+def browse_prices(latest):
+    st.subheader("Recorded prices in your selection")
+    st.caption("Compare observed prices here. Use Review watchlist to prioritise alerts, or inspect one case for its explanation.")
+    if latest.empty:
+        st.info("No supported latest cases. Choose Price history above to explore older observations.")
+        return
+    rows = latest.sort_values(["item", "state", "district", "premise_type", "forecast_id"])
+    table = rows[["item", "state", "district", "premise_type", "weekly_median_price", "unit", "weekly_price_change_pct"]].copy()
+    table["Location"] = table.state + " / " + table.district
+    table = table.rename(columns={"item": "Item", "premise_type": "Shop type", "weekly_median_price": "Observed median (RM)",
+                                  "unit": "Unit", "weekly_price_change_pct": "Observed weekly change (%)"})
+    st.dataframe(table, column_order=["Item", "Location", "Shop type", "Observed median (RM)", "Unit", "Observed weekly change (%)"],
+                 hide_index=True, width="stretch", column_config={
+                     "Observed median (RM)": st.column_config.NumberColumn(format="%.2f"),
+                     "Observed weekly change (%)": st.column_config.NumberColumn(format="%+.1f%%")})
+    case_picker(rows, "browse_case", "prices")
+
+
+def case_history(row, history):
+    st.subheader("Recorded history and observation support")
+    st.write(f"{int(row.record_count)} price records · {int(row.premise_count)} shops · {int(row.observed_days)} observed days in the selected week.")
+    week = pd.Timestamp(row.week_start)
+    past = history.loc[history[SERIES].eq(row[SERIES]).fillna(False).all(axis=1)
+                       & history.week_start.le(week)].sort_values("week_start")
+    calendar = pd.date_range(week - pd.Timedelta(weeks=11), week, freq="W-MON")
+    prices = past.set_index("week_start").weekly_median_price.reindex(calendar)
+    if prices.notna().any():
+        price_history_chart(prices, row.unit, height=2.8)
+    else:
+        st.info("No saved eligible history is available for this case.")
+    st.caption("Recorded medians for this case. Gaps stay blank; changing shops can affect the median.")
+
+
+def prediction_explorer(latest, explanations, model, units, history=None, run=None, entry=None, manifest=None):
+    active = st.session_state.get("active_case_id")
+    if active is None:
+        st.subheader("Choose one case to investigate")
+        st.write("Open a case, then choose its signal summary, SHAP explanation, price history or anomaly details.")
+        if latest.empty:
+            st.info("No saved predictions match. Change your selection to inspect another food or area.")
+            return
+        local_ids = set(explanations.loc[explanations.cohort.eq("latest"), "explanation_id"])
+        available = latest.forecast_id.isin(local_ids)
+        st.caption(f"Saved SHAP explanations: {int(available.sum()):,} of {len(latest):,} cases in your selection.")
+        view = st.radio("Which cases?", ["All cases", "With saved SHAP explanations"], horizontal=True, key="explanation_view")
+        cases = latest.loc[available] if view == "With saved SHAP explanations" else latest
+        if cases.empty:
+            st.info("No saved explanations match. Choose All cases to inspect prices and signals.")
+            return
+        case_picker(cases.sort_values(["model_score", "forecast_id"], ascending=[False, True]), "prediction_case", "case list")
+        return
+    origin = st.session_state.get("case_origin", {})
+    buttons = st.columns(2)
+    if origin.get("page") == PAGES[1]:
+        buttons[0].button("← Back to " + origin.get("label", "exploration"), key="back_to_origin", on_click=return_to_case_origin)
+    buttons[1].button("Choose another case", key="another_case", on_click=back_to_case_list)
+    cases = latest.loc[latest.forecast_id.eq(active)]
+    if cases.empty:
+        st.info("This exact case is not available in the current selection or snapshot. Choose another case; no replacement was selected.")
+        return
+    row = cases.iloc[0]
     st.subheader(row["item"])
     st.caption(f"{row.state} / {row.district} · {row.premise_type} · Per {row.unit}")
-    prediction_summary(row, model)
-    explain_case(row, explanations, units)
-    if history is not None:
-        with st.expander("Observation support and recent price history", expanded=True):
-            st.write(f"{int(row.record_count)} price records · {int(row.premise_count)} shops · {int(row.observed_days)} observed days in the selected week.")
-            week = pd.Timestamp(row.week_start)
-            past = history.loc[history[SERIES].eq(row[SERIES]).fillna(False).all(axis=1)
-                               & history.week_start.le(week)].sort_values("week_start")
-            calendar = pd.date_range(week - pd.Timedelta(weeks=11), week, freq="W-MON")
-            prices = past.set_index("week_start").weekly_median_price.reindex(calendar)
-            if prices.notna().any():
-                price_history_chart(prices, row.unit, height=2.8)
-            else:
-                st.info("No saved eligible history is available for this case.")
-            st.caption("Recorded medians for this case. Gaps stay blank; changing shops can affect the median.")
+    section = st.radio("What would you like to inspect?", CASE_SECTIONS, horizontal=True, key="case_section")
+    if section == "Signal summary":
+        prediction_summary(row, model)
+        st.caption("Food-group study guidance: " + group_guidance(row.project_group, model))
+    elif section == "Why this score?":
+        explain_case(row, explanations, units)
+    elif section == "Price history" and history is not None:
+        case_history(row, history)
+    elif section == "Unusual pattern":
+        if not row.is_anomaly:
+            st.info("This case was not flagged by the separate anomaly detector. That does not guarantee normal prices or no next-week surge.")
+        if run is not None and history is not None:
+            anomaly_details(cases, history, run, entry, manifest, select_case=False)
+        else:
+            st.info("Verified anomaly context is unavailable in this view.")
+    elif section == "Export case" and history is not None:
+        st.write("Download a self-contained case brief with dates, model identity, recorded history and interpretation limits.")
+        download_case_brief(row, history, explanations, model, entry.get("refresh") if entry else None)
 
 
-def explore_series(history, latest, explanations, week, units, model=None):
+
+def explore_series(history, latest, explanations, week, units, model=None, show_explanations=True):
     series = history[IDENTIFIERS[:-1]].drop_duplicates().sort_values(["item", "state", "district", "premise_type", "item_code"])
     if series.empty:
         st.info("No eligible history matches these filters.")
@@ -831,13 +877,15 @@ def explore_series(history, latest, explanations, week, units, model=None):
         first = latest.sort_values("model_score", ascending=False).iloc[0]
         matches = series[SERIES].eq(first[SERIES]).fillna(False).all(axis=1).to_numpy()
         default = int(np.flatnonzero(matches)[0])
-    index = st.selectbox("Choose an item and location", range(len(series)), index=default, format_func=lambda i: labels[i])
+    if st.session_state.get("history_series", default) not in range(len(series)):
+        st.session_state.pop("history_series", None)
+    index = st.selectbox("Choose an item and location", range(len(series)), index=None if "history_series" in st.session_state else default, format_func=lambda i: labels[i], key="history_series")
     selected = series.iloc[index]
     past = history.loc[history[SERIES].eq(selected[SERIES]).fillna(False).all(axis=1)].sort_values("week_start")
     current = latest.loc[latest[SERIES].eq(selected[SERIES]).fillna(False).all(axis=1)]
     st.subheader(selected["item"])
     st.caption(f"{selected.state} / {selected.district} · {selected.premise_type} · Price per {selected.unit}")
-    window = st.radio("Price history", ["Last 12 weeks", "Last 26 weeks", "All history"], index=1, horizontal=True)
+    window = st.radio("Price history", ["Last 12 weeks", "Last 26 weeks", "All history"], index=None if "history_window" in st.session_state else 1, horizontal=True, key="history_window")
     start = past.week_start.min()
     if window != "All history":
         weeks = 12 if window == "Last 12 weeks" else 26
@@ -863,7 +911,9 @@ def explore_series(history, latest, explanations, week, units, model=None):
     st.caption(f"Unit: {row.unit}. Observed {date_span(row.week_start, pd.Timestamp(row.week_start) + pd.Timedelta(days=6))}: "
                f"{int(row.record_count)} price records, {int(row.premise_count)} shops, {int(row.observed_days)} observed days. No alert does not guarantee stable prices.")
     st.caption("Saved validation study guidance: " + group_guidance(row.project_group, model or row.forecast_model_version))
-    explain_case(row, explanations, units)
+    if show_explanations:
+        explain_case(row, explanations, units)
+    return row
 
 
 def district_key(state, district):
@@ -921,13 +971,13 @@ def stop_price_playback():
 def local_price_explorer(history, latest, week, explanations, units, model):
     st.subheader("Watch prices change")
     st.write("Choose a food item, then play through the weeks or compare two districts.")
-    st.caption("Uses your sidebar filters. Reset District to All to compare more locations. "
+    st.caption("Uses your food and area choices. Use Change food or area and set District to All to compare more locations. "
                "Colours show observed prices; next-week model alerts are shown separately below.")
     if history.empty:
         stop_price_playback()
         if st.session_state.get("playback_timer_active"):
             st.rerun()
-        st.info("No eligible prices match these filters. Broaden the sidebar selection.")
+        st.info("No eligible prices match these choices. Use Change food or area to broaden your selection.")
         return
     items = history[["item_code", "item", "unit"]].drop_duplicates().sort_values(["item", "item_code", "unit"])
     left, middle, right = st.columns([2, 1, 1])
@@ -1276,6 +1326,8 @@ PAGES = ["Home", "Explore Local Prices", "Price Map & Playback", "Understand a P
 def navigate(page):
     st.session_state["page"] = page
     st.session_state["results_ready"] = False
+    st.session_state.pop("active_case_id", None)
+    st.session_state.pop("case_origin", None)
     if page != "Price Map & Playback":
         st.session_state["price_playing"] = False
         st.session_state["playback_timer_active"] = False
@@ -1304,24 +1356,33 @@ def home_page():
 
 
 def evidence_page(run, entry, manifest, latest, history, importance):
-    st.subheader("What the dashboard tells you")
-    st.markdown("**Recorded price:** the middle price recorded for that item, district, shop type and week.\n\n"
-                "**Alert to review:** the model flags a possible price rise of at least 10% next week. Some alerts will be wrong, and some rises will be missed.\n\n"
-                "**Unusual pattern:** a separate check found unusual recent price behaviour. It is not a forecast or proof of an error.\n\n"
-                "**Grey map area:** there is not enough comparable recorded data. It does not mean prices are low or stable.")
-    st.caption("This is a historical research demonstration, not a live warning service. No alert does not guarantee a stable price.")
-    try:
-        test_evaluation_summary(run, entry["forecast_model"], manifest)
-    except (OSError, ValueError, KeyError, TypeError) as error:
-        st.warning(f"Saved test results could not be verified: {error}")
-    global_explanation(importance)
-    with st.expander("Model results and research details"):
+    topic = st.radio("What would you like to understand?",
+                     ["Quick guide", "Test results", "Global explanation", "Methods & limitations"],
+                     horizontal=True, key="evidence_topic")
+    if topic == "Quick guide":
+        st.subheader("Two signals. Different questions.")
+        left, right = st.columns(2)
+        with left, st.container(border=True):
+            st.markdown("### Next-week review alert")
+            st.write("A possible increase of at least 10% in the next calendar week's observed local median. This is a forecast signal, not an exact future RM price.")
+        with right, st.container(border=True):
+            st.markdown("### Observed unusual pattern")
+            st.write("A separate detector found unusual observed price behaviour. It is not a forecast or proof of a data error.")
+        st.write("Recorded prices are weekly medians for an item, district and shop type. Grey map areas have insufficient comparable observations.")
+        st.caption("Review scores are not verified probabilities. No alert does not guarantee stable prices. Choose a topic above for the evidence.")
+    elif topic == "Test results":
+        st.subheader("Saved retrospective evaluation")
+        try:
+            test_evaluation_summary(run, entry["forecast_model"], manifest)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            st.warning(f"Saved test results could not be verified: {error}")
+    elif topic == "Global explanation":
+        global_explanation(importance)
+        st.caption("This reference-sample summary explains model behaviour, not economic causes. Individual case explanations are in Understand a Prediction.")
+    else:
         model_and_coverage(entry, latest, history)
-    with st.expander("Reading scores, explanations and missing prices"):
-        st.write("Review scores prioritise investigation; they are not verified probabilities. An alert is not a guaranteed rise, "
-                 "and no alert does not guarantee a stable price. SHAP explains the classifier's output, not economic causes "
-                 "or the separate anomaly detector. Missing and excluded weeks stay blank; changing shops and sparse "
-                 "observations can affect local medians.")
+        st.caption("SHAP explains the classifier, not the separate anomaly detector. Missing weeks stay blank. Changing shops and sparse observations can affect local medians.")
+
 
 
 def main():
@@ -1363,7 +1424,8 @@ def main():
         st.caption("Your local food price watch")
         page = st.radio("Navigate", PAGES, key="page", on_change=lambda: navigate(st.session_state["page"]))
         st.divider()
-    view = (page, st.session_state.get("results_ready", False))
+    view = (page, st.session_state.get("results_ready", False), st.session_state.get("active_case_id"),
+            st.session_state.get("case_section"), st.session_state.get("explore_view"))
     if st.session_state.get("rendered_view") != view:
         # Streamlit retains the main scroll position on widget reruns; new pages start at the top.
         script = """<script>(() => {
@@ -1382,7 +1444,7 @@ def main():
     controls = st.columns([1, 2, 3])
     controls[0].button("← Home", key="return_home", on_click=navigate, args=("Home",), width="stretch")
     if page in PAGES[1:4] and st.session_state.get("results_ready", False):
-        controls[1].button("← Change selection", key="change_selection", on_click=change_selection, width="stretch")
+        controls[1].button("← Change food or area", key="change_selection", on_click=change_selection, width="stretch")
     st.caption("Historical research demonstration · These are not live warnings.")
     st.title(page)
     try:
@@ -1400,7 +1462,8 @@ def main():
             choose_feature_scope(history, latest, page)
             return
         history, latest = selected_data(history, latest)
-        st.markdown('<p class="eyebrow">02 / YOUR RESULTS</p>', unsafe_allow_html=True)
+        step = "03 / INSPECT A CASE" if st.session_state.get("active_case_id") else "02 / YOUR RESULTS"
+        st.markdown(f'<p class="eyebrow">{step}</p>', unsafe_allow_html=True)
         selected = [f"{label}: {st.session_state.get('saved_filters', {}).get(key, 'All')}" for label, key in FILTER_FIELDS]
         st.caption(" · ".join(selected))
         if latest.empty:
@@ -1427,22 +1490,27 @@ def main():
             for col, label, value in zip(cols, ["Supported local series", "Next-week review alerts", "Observed unusual patterns"],
                                         [len(latest), int(latest.predicted_surge.sum()), int(latest.is_anomaly.sum())]):
                 col.metric(label, f"{value:,}")
-        snapshot_headline(latest, week, True)
-        spotlight(history, latest, explanations, entry["forecast_model"], refresh, manifest["protocol"]["units"])
-        unusual_cases = review_list(latest, refresh, entry["forecast_model"])
-        if unusual_cases is not None:
-            anomaly_details(unusual_cases, history, run, entry, manifest)
-        with st.expander("Food-group overview"):
+        view = st.radio("What would you like to do?", EXPLORE_VIEWS, horizontal=True, key="explore_view")
+        if view == "Browse prices":
+            browse_prices(latest)
+        elif view == "Review watchlist":
+            snapshot_headline(latest, week, True)
+            shown = review_list(latest, refresh, entry["forecast_model"], return_visible=True)
+            case_picker(shown, "watchlist_case", "watchlist",
+                        "Unusual pattern" if st.session_state.get("watchlist_view") == "Unusual patterns" else "Signal summary")
+        elif view == "Price history":
+            row = explore_series(history, latest, explanations, week, manifest["protocol"]["units"], entry["forecast_model"], show_explanations=False)
+            if row is not None:
+                st.button("Inspect this case →", key="inspect_history", type="primary", on_click=open_case, args=(row.forecast_id, "price history"))
+        elif view == "Food-group overview":
             group_overview(latest)
-        with st.expander("Find a specific item and location"):
-            explore_series(history, latest, explanations, week, manifest["protocol"]["units"], entry["forecast_model"])
     elif page == PAGES[2]:
         playing = st.session_state.get("price_playing", False)
         st.session_state["playback_timer_active"] = playing
         st.fragment(run_every=1.8 if playing else None)(local_price_explorer)(
             history, latest, week, explanations, manifest["protocol"]["units"], entry["forecast_model"])
     elif page == PAGES[3]:
-        prediction_explorer(latest, explanations, entry["forecast_model"], manifest["protocol"]["units"], history)
+        prediction_explorer(latest, explanations, entry["forecast_model"], manifest["protocol"]["units"], history, run, entry, manifest)
     elif page == PAGES[4]:
         evidence_page(run, entry, manifest, latest, history, importance)
     st.divider()
