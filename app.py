@@ -311,32 +311,66 @@ def price_history_chart(prices, unit, height=3.4, xlabel="Week starting Monday")
     plt.close(fig)
 
 
+FILTER_FIELDS = [("Food group", "project_group"), ("Food item", "item"), ("State", "state"),
+                 ("District", "district"), ("Shop type", "premise_type")]
+
+
+def reset_filters():
+    for _, key in FILTER_FIELDS:
+        st.session_state.pop(key, None)
+    st.session_state["saved_filters"] = {}
+
+
 def filter_data(history, latest):
-    """Offer historical locations too, so an absent latest forecast stays visible."""
-    with st.sidebar:
-        st.subheader("Find your local prices")
-        st.caption("Start with a state, then narrow down to an item or shop type.")
-        def reset_filters():
-            for key in ["state", "district", "project_group", "item", "premise_type"]:
-                st.session_state.pop(key, None)
-            st.session_state["saved_filters"] = {}
-        st.button("Reset filters", on_click=reset_filters, width="stretch")
-        chosen = history
-        forecasts = latest
-        for label, column in [("State", "state"), ("District", "district"), ("Food group", "project_group"),
-                              ("Item", "item"), ("Shop type", "premise_type")]:
-            options = sorted(chosen[column].dropna().unique().tolist())
-            choices = ["All"] + options
-            saved = st.session_state.get("saved_filters", {}).get(column, "All")
-            if column not in st.session_state or st.session_state[column] not in choices:
-                st.session_state[column] = saved if saved in choices else "All"
-            selection = st.selectbox(label, choices, key=column)
-            st.session_state.setdefault("saved_filters", {})[column] = selection
-            if selection != "All":
-                chosen = chosen.loc[chosen[column].eq(selection)]
-                forecasts = forecasts.loc[forecasts[column].eq(selection)]
-        st.caption("Only locations with eligible observations are listed. A missing forecast does not mean prices will stay stable.")
+    """Food-first choices include history, so a missing latest forecast stays visible."""
+    chosen, forecasts = history, latest
+    first = st.columns(2)
+    second = st.columns(3)
+    for control, (label, column) in zip([*first, *second], FILTER_FIELDS):
+        choices = ["All"] + sorted(chosen[column].dropna().unique().tolist())
+        saved = st.session_state.get("saved_filters", {}).get(column, "All")
+        if column not in st.session_state or st.session_state[column] not in choices:
+            st.session_state[column] = saved if saved in choices else "All"
+        selection = control.selectbox(label, choices, key=column)
+        st.session_state.setdefault("saved_filters", {})[column] = selection
+        if selection != "All":
+            chosen = chosen.loc[chosen[column].eq(selection)]
+            forecasts = forecasts.loc[forecasts[column].eq(selection)]
     return chosen, forecasts
+
+
+def selected_data(history, latest):
+    """Apply durable choices while the selection widgets are off screen."""
+    chosen, forecasts = history, latest
+    for _, column in FILTER_FIELDS:
+        value = st.session_state.get("saved_filters", {}).get(column, "All")
+        if value != "All":
+            chosen = chosen.loc[chosen[column].eq(value)]
+            forecasts = forecasts.loc[forecasts[column].eq(value)]
+    return chosen, forecasts
+
+
+def change_selection():
+    st.session_state["results_ready"] = False
+    st.session_state["price_playing"] = False
+    st.session_state["playback_timer_active"] = False
+
+
+def choose_feature_scope(history, latest, page):
+    with st.container(border=True, key="selection_panel"):
+        st.markdown('<p class="eyebrow">01 / MAKE IT LOCAL</p>', unsafe_allow_html=True)
+        st.subheader("What would you like to explore?")
+        st.write("Choose a food, then an area. Leave a choice at All for a wider view.")
+        chosen, _ = filter_data(history, latest)
+        st.caption("Choices reflect saved eligible observations. Older history can exist without a supported latest forecast.")
+        actions = st.columns([2, 1])
+        label = {PAGES[1]: "Show local prices", PAGES[2]: "Show price map", PAGES[3]: "Show predictions"}[page]
+        if actions[0].button(label + " →", type="primary", key="show_feature_results", width="stretch", disabled=chosen.empty):
+            st.session_state["results_ready"] = True
+            st.rerun()
+        actions[1].button("Reset choices", key="reset_choices", on_click=reset_filters, width="stretch")
+        if chosen.empty:
+            st.info("No saved observations match. Reset your choices to try another food or area.")
 
 
 def group_overview(latest):
@@ -1241,40 +1275,32 @@ PAGES = ["Home", "Explore Local Prices", "Price Map & Playback", "Understand a P
 
 def navigate(page):
     st.session_state["page"] = page
+    st.session_state["results_ready"] = False
     if page != "Price Map & Playback":
         st.session_state["price_playing"] = False
         st.session_state["playback_timer_active"] = False
 
 
 def home_page():
-    with st.container(key="home_hero"):
-        words, picture = st.columns([1.05, 1], gap="large", vertical_alignment="center")
-        with words:
-            st.markdown('<p class="eyebrow">MALAYSIA · FOOD PRICE EXPLORER</p>', unsafe_allow_html=True)
-            st.title("HargaLens")
-            st.markdown("### Explore local food prices and review possible next-week surges.")
-            st.write("Explore recorded prices, review model-generated signals and understand the information behind each prediction.")
-            st.button("Explore Local Prices", type="primary", on_click=navigate, args=(PAGES[1],), key="hero_explore")
-            st.button("How It Works", on_click=navigate, args=(PAGES[4],), key="hero_evidence")
-        with picture:
-            st.image(str(REPOSITORY / "assets/illustrations/market.svg"), caption="An illustrated Malaysian market • HargaLens")
-    st.markdown("### A clearer view, from price to context")
+    with st.container(key="home_headline"):
+        st.markdown('<p class="eyebrow">HARGALENS / MALAYSIAN FOOD PRICE WATCH</p>', unsafe_allow_html=True)
+        st.title("Local prices. A clearer picture.")
+        st.write("Explore recorded prices, review next-week signals and see what is behind each prediction.")
+        st.caption("Historical research demonstration · These are not live warnings.")
     descriptions = [
-        ("prices.svg", PAGES[1], "Find recorded prices and review signals for selected foods and locations.", "Explore Prices"),
-        ("map.svg", PAGES[2], "Explore district prices over time and compare two locations.", "Open Price Map"),
-        ("explanation.svg", PAGES[3], "Inspect a saved prediction and the inputs contributing to its score.", "Review a Prediction"),
-        ("evidence.svg", PAGES[4], "Understand the signals, model results, coverage and limitations.", "View the Evidence"),
+        ("prices.svg", PAGES[1], "Your food. Your area.", "Explore recorded prices, review alerts and build a local watchlist.", "Explore Prices"),
+        ("map.svg", PAGES[2], "See the bigger picture.", "Move through the weeks and compare recorded district prices.", "Open Price Map"),
+        ("explanation.svg", PAGES[3], "Look behind the signal.", "Inspect a saved prediction, its explanation and recent price history.", "Review a Prediction"),
+        ("evidence.svg", PAGES[4], "Know what it can tell you.", "Understand the models, evaluation results and their limitations.", "View the Evidence"),
     ]
     for offset in (0, 2):
-        for col, (image, title, description, button) in zip(st.columns(2, gap="medium"), descriptions[offset:offset + 2]):
+        for col, (image, title, tagline, description, button) in zip(st.columns(2, gap="medium"), descriptions[offset:offset + 2]):
             with col, st.container(border=True):
                 st.image(str(REPOSITORY / "assets/illustrations" / image))
                 st.subheader(title)
+                st.markdown("**" + tagline + "**")
                 st.write(description)
-                st.button(button, key="home_" + image, on_click=navigate, args=(title,), width="stretch")
-    with st.container(border=True):
-        st.markdown("**Choose an area → Explore prices and signals → Inspect a case**")
-        st.caption("Review alerts concern next week. Unusual-pattern flags concern observed behaviour. Both are prompts to investigate.")
+                st.button(button + " →", key="home_" + image, on_click=navigate, args=(title,), width="stretch")
 
 
 def evidence_page(run, entry, manifest, latest, history, importance):
@@ -1301,28 +1327,35 @@ def evidence_page(run, entry, manifest, latest, history, importance):
 def main():
     st.set_page_config(page_title="HargaLens | Local food prices", page_icon=str(LOGO), layout="wide")
     st.logo(str(LOGO), size="large", icon_image=str(LOGO))
+    plt.rcParams.update({"figure.facecolor": "#111c29", "axes.facecolor": "#111c29",
+                         "text.color": "#e5edf5", "axes.labelcolor": "#c4d1df",
+                         "xtick.color": "#b7c7d6", "ytick.color": "#c4d1df",
+                         "axes.edgecolor": "#435569", "grid.color": "#435569"})
     st.markdown("""<style>
-        .stApp {background: #f7faf9; color: #183b3b;}
-        .block-container {max-width: 1360px; padding-top: 4rem; padding-bottom: 3rem;}
-        [data-testid="stSidebar"] {background: #edf4f1; border-right: 1px solid #dce7e1;}
-        h1, h2, h3 {color: #153e3c; letter-spacing: -.025em;}
+        .stApp {background: radial-gradient(ellipse at 80% 0%, #12303c 0, #0b121c 44%, #0b121c 100%); color: #e5edf5;}
+        .block-container {max-width: 1280px; padding-top: 3.5rem; padding-bottom: 3rem;}
+        [data-testid="stHeader"] {background: #0b121ce8;}
+        [data-testid="stSidebar"] {background: #0d1723; border-right: 1px solid #233445;}
+        h1, h2, h3 {color: #f0f5fa; letter-spacing: -.035em;}
         h1 {font-weight: 750;}
-        .eyebrow {font-size: .75rem; letter-spacing: .15em; font-weight: 700; color: #38716b;}
-        .st-key-home_hero {background: #e5f0e9; border: 1px solid #d5e4da; border-radius: 24px; padding: 2rem; margin-bottom: 1.5rem;}
-        [data-testid="stVerticalBlockBorderWrapper"] {border-radius: 16px;}
-        [data-testid="stMetric"] {background: white; padding: 1rem; border-radius: 14px; border: 1px solid #dce7e1; border-top: 3px solid #087f8c; box-shadow: 0 3px 12px #183b3b06;}
-        [data-testid="stButton"] button {border-radius: 10px; min-height: 2.7rem;}
-        [data-testid="stButton"] button[kind="primary"] {background: #087f8c; border-color: #087f8c; color: white;}
-        [data-testid="stCaptionContainer"], [data-testid="stCaptionContainer"] p {color: #49645e; opacity: 1;}
+        .eyebrow {font-size: .72rem; letter-spacing: .16em; font-weight: 700; color: #66d6ca;}
+        .st-key-home_headline {padding: 1rem 0 1.8rem; max-width: 850px;}
+        .st-key-home_headline h1 {font-size: clamp(2.2rem, 4.5vw, 3.7rem); line-height: 1.1;}
+        [data-testid="stVerticalBlockBorderWrapper"] {border-radius: 18px; border-color: #2c4053; background: #101c2ab3;}
+        [data-testid="stImage"] img {border-radius: 12px;}
+        [data-testid="stMetric"] {background: #111e2c; padding: 1rem; border-radius: 14px; border: 1px solid #2b4155; border-top: 2px solid #56cfc1;}
+        [data-testid="stButton"] button {border-radius: 10px; min-height: 2.8rem; border-color: #385368;}
+        [data-testid="stButton"] button:hover {border-color: #66d6ca; color: #94eee1;}
+        [data-testid="stButton"] button[kind="primary"] {background: #64d6c6; border-color: #64d6c6; color: #092b2c; font-weight: 650;}
+        [data-testid="stCaptionContainer"], [data-testid="stCaptionContainer"] p {color: #a9bacb; opacity: 1;}
         .signal {display: inline-block; border-radius: 999px; padding: .25rem .65rem; font-size: .8rem; font-weight: 600; margin-bottom: .35rem;}
-        .signal-review {color: #804500; background: #fff0cf;}
-        .signal-monitor {color: #075964; background: #e0f4f2;}
-        .signal-unusual {color: #65358d; background: #f0e7fa;}
+        .signal-review {color: #ffcf83; background: #49351d;}
+        .signal-monitor {color: #8be4d7; background: #153b3c;}
+        .signal-unusual {color: #dbc2ff; background: #372d4f;}
         @media (max-width: 640px) {
             .block-container {padding: 4rem 1rem 2rem;}
-            .st-key-home_hero {padding: 1rem;}
             [data-testid="stHorizontalBlock"] {flex-wrap: wrap;}
-            [data-testid="stColumn"] {min-width: min(100%, 280px) !important; flex: 1 1 280px;}
+            [data-testid="stColumn"] {min-width: min(100%, 240px) !important; flex: 1 1 240px;}
         }
     </style>""", unsafe_allow_html=True)
     with st.sidebar:
@@ -1330,23 +1363,28 @@ def main():
         st.caption("Your local food price watch")
         page = st.radio("Navigate", PAGES, key="page", on_change=lambda: navigate(st.session_state["page"]))
         st.divider()
-    if st.session_state.get("rendered_page") != page:
+    view = (page, st.session_state.get("results_ready", False))
+    if st.session_state.get("rendered_view") != view:
         # Streamlit retains the main scroll position on widget reruns; new pages start at the top.
-        script = """<script>
+        script = """<script>(() => {
             const main = document.querySelector('[data-testid="stMain"]');
             if (main) main.scrollTo(0, 0);
-        </script>"""
+        })();</script>"""
         if "unsafe_allow_javascript" in inspect.signature(st.html).parameters:
             st.html(script, unsafe_allow_javascript=True)
         else:
             import streamlit.components.v1 as components
             components.html(script.replace("document.querySelector", "window.parent.document.querySelector"), height=0)
-        st.session_state["rendered_page"] = page
-    st.info("Historical research demonstration. These are not live warnings.")
+        st.session_state["rendered_view"] = view
     if page == "Home":
         home_page()
-    else:
-        st.title(page)
+        return
+    controls = st.columns([1, 2, 3])
+    controls[0].button("← Home", key="return_home", on_click=navigate, args=("Home",), width="stretch")
+    if page in PAGES[1:4] and st.session_state.get("results_ready", False):
+        controls[1].button("← Change selection", key="change_selection", on_click=change_selection, width="stretch")
+    st.caption("Historical research demonstration · These are not live warnings.")
+    st.title(page)
     try:
         run = active_run()
         with st.spinner("Verifying saved prices, signals and explanations…"):
@@ -1357,6 +1395,16 @@ def main():
         with st.expander("Details for troubleshooting"):
             st.code(str(error))
         return
+    if page in PAGES[1:4]:
+        if not st.session_state.get("results_ready", False):
+            choose_feature_scope(history, latest, page)
+            return
+        history, latest = selected_data(history, latest)
+        st.markdown('<p class="eyebrow">02 / YOUR RESULTS</p>', unsafe_allow_html=True)
+        selected = [f"{label}: {st.session_state.get('saved_filters', {}).get(key, 'All')}" for label, key in FILTER_FIELDS]
+        st.caption(" · ".join(selected))
+        if latest.empty:
+            st.warning("No supported latest forecasts match. Older history may still be available. Use Change selection for another food or area.")
     week = pd.Timestamp(entry["latest_complete_week"])
     with st.container(border=True):
         dates = st.columns(2)
@@ -1370,18 +1418,9 @@ def main():
                        (" · Retrospective scoring: the forecast period had already begun." if retrospective else " · Offline research snapshot; not a live warning."))
         else:
             st.caption("Original saved research snapshot. A verified scoring timestamp is not available in this entry.")
-    if page == "Home":
-        return
     with st.expander("Snapshot coverage and dates"):
         st.caption(snapshot_freshness(week))
-        st.write(f"{len(latest):,} supported local series before filters. Coverage describes available observations, not predictive accuracy.")
-    if page in PAGES[1:4]:
-        history, latest = filter_data(history, latest)
-        selected = [f"{label}: {st.session_state.get(key, 'All')}" for label, key in
-                    [("State", "state"), ("District", "district"), ("Food group", "project_group"), ("Item", "item"), ("Shop type", "premise_type")]]
-        st.caption("Current selection · " + " · ".join(selected))
-        if latest.empty:
-            st.warning("No supported latest forecasts match these filters. Broaden your selection; older history may still be available.")
+        st.write("Coverage describes available observations, not predictive accuracy.")
     if page == PAGES[1]:
         with st.container(key="snapshot_metrics"):
             cols = st.columns(3)
