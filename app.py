@@ -503,6 +503,8 @@ def download_case_brief(row, history, explanations, model, refresh=None):
 
 def review_list(latest, refresh=None, model=None, return_visible=False):
     st.subheader("Your local price watchlist")
+    if "watchlist_view" not in st.session_state:
+        st.session_state["watchlist_view"] = "Review alerts"
     view = st.radio("Show", ["All monitored prices", "Review alerts", "Unusual patterns", "Priority shortlist"], horizontal=True, key="watchlist_view")
     shown = latest.sort_values(["model_score", "forecast_id"], ascending=[False, True])
     capacity = None
@@ -519,9 +521,10 @@ def review_list(latest, refresh=None, model=None, return_visible=False):
         st.caption(f"Showing {len(shown):,} of {eligible_alerts:,} alerts above the frozen cutoff within your filters; "
                    f"{eligible_alerts - len(shown):,} eligible alerts are outside this shortlist. "
                    "Ranked by score, with case ID breaking ties. Choose Review alerts to see all eligible alerts.")
-        st.info("This view limits review workload. It does not improve the model or change its cutoff. "
-                "Smaller lists can miss more surges; their accuracy has not been measured for these filters or this snapshot. "
-                "Other food groups may be absent from the shortlist.")
+        with st.expander("Read before using this shortlist"):
+            st.write("This view limits review workload. It does not improve the model or change its cutoff. "
+                     "Smaller lists can miss more surges; their accuracy has not been measured for these filters or this snapshot. "
+                     "Other food groups may be absent from the shortlist.")
     if shown.empty:
         st.info("No matching rows in this view. Below-cutoff scores do not rule out future surges.")
         return
@@ -544,7 +547,7 @@ def review_list(latest, refresh=None, model=None, return_visible=False):
         "Weekly median (RM)": st.column_config.NumberColumn(format="%.2f", help="The middle observed price this week, per listed unit. This is not the cheapest available price."),
         "Anomaly score": st.column_config.NumberColumn(format="%.4f", help="Larger means a more unusual observed pattern; this is separate from the next-week surge score."),
         "Review score": st.column_config.NumberColumn(format="%.3f", help="The next-week surge model's score, from 0 to 1. Higher scores receive greater review priority; 0.9 is not a verified 90% chance.")})
-    st.caption("A review alert concerns a possible increase of at least 10% next week. An unusual-pattern flag concerns the observed price behaviour. Use both signals to prioritise review.")
+    st.caption("Review alerts concern a possible ≥10% rise next week; unusual patterns concern observed behaviour. Scores are not verified probabilities, and no alert does not mean safe.")
     download = table.copy()
     download["Observed week starting"] = shown.week_start.dt.strftime("%Y-%m-%d").to_numpy()
     download["Forecast week starting"] = (shown.week_start + pd.Timedelta(days=7)).dt.strftime("%Y-%m-%d").to_numpy()
@@ -1334,6 +1337,24 @@ def navigate(page):
         st.session_state["playback_timer_active"] = False
 
 
+def home_snapshot_dates():
+    """Read dates through the same export verification used by analytical pages."""
+    try:
+        run = active_run()
+        entry, _, _, _, _, _ = load_exports(str(run), export_signature(run))
+        week = pd.Timestamp(entry["latest_complete_week"])
+        st.caption("Verified saved snapshot · Observed " + date_span(week, week + pd.Timedelta(days=6))
+                   + " · Forecast " + date_span(week + pd.Timedelta(days=7), week + pd.Timedelta(days=13)))
+        refresh = entry.get("refresh")
+        if refresh:
+            scored = pd.Timestamp(refresh["generated_at"]).tz_convert("Asia/Kuala_Lumpur")
+            retrospective = scored.tz_localize(None) >= week + pd.Timedelta(days=7)
+            st.caption("Scored " + scored.strftime("%d %b %Y, %I:%M %p MYT")
+                       + (" · Retrospective scoring." if retrospective else " · Offline research snapshot."))
+    except (OSError, ValueError, KeyError, TypeError, AssertionError):
+        st.caption("Snapshot dates unavailable: the saved export could not be verified. Open a feature for details; no dates were substituted.")
+
+
 def home_page():
     hero = REPOSITORY / "assets" / "illustrations" / "market-hero.png"
     if hero.is_file():
@@ -1348,6 +1369,10 @@ def home_page():
         st.title("Local prices. A clearer picture.")
         st.write("Explore recorded prices, review next-week signals and see what is behind each prediction.")
         st.caption("Historical research demonstration · These are not live warnings.")
+        st.button("Start exploring →", type="primary", key="hero_start", on_click=navigate, args=(PAGES[1],))
+        home_snapshot_dates()
+    with st.container(border=True):
+        st.markdown("**① Choose food & area → ② See prices & signals → ③ Inspect a case**")
     descriptions = [
         ("prices.svg", PAGES[1], "Your food. Your area.", "Explore recorded prices, review alerts and build a local watchlist.", "Explore Prices"),
         ("map.svg", PAGES[2], "See the bigger picture.", "Move through the weeks and compare recorded district prices.", "Open Price Map"),
@@ -1405,6 +1430,8 @@ def main():
         .stApp {background: radial-gradient(ellipse at 80% 0%, #12303c 0, #0b121c 44%, #0b121c 100%); color: #e5edf5;}
         .block-container {max-width: 1280px; padding-top: 3.5rem; padding-bottom: 3rem;}
         [data-testid="stHeader"] {background: #0b121ce8;}
+        [data-testid="stAppDeployButton"] {display: none;}
+        #MainMenu {visibility: hidden;}
         [data-testid="stSidebar"] {background: #0d1723; border-right: 1px solid #233445;}
         h1, h2, h3 {color: #f0f5fa; letter-spacing: -.035em;}
         h1 {font-weight: 750;}
