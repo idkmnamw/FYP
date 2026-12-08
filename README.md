@@ -35,7 +35,7 @@ Select `.venv312/bin/python` as the VS Code notebook kernel. Run notebooks from 
 | 10 — Comparison | Matching studies and source caches | Verified comparisons, history-matched baselines and candidate under the fold-AP rule |
 | 11 — Anomalies/deployment | Comparison or existing deployment pin; 2025 training features | Frozen Isolation Forest and scores; classifier pin created only if absent |
 | 12 — SHAP/export | Pinned models, prepared history and latest inputs | Local/global explanations and dashboard export |
-| 13 — Optional refresh | Saved dashboard, frozen rules/models and later observations | Separate refreshed snapshot; registered outcome months are blocked |
+| 13 — Optional refresh | Saved dashboard, frozen rules/models and later observations | Separate refreshed snapshot; active registered outcome months are blocked |
 
 For a new reproduction, run **01–05 → 05b → 06–09 → 09b → 10 → 11 → 12**. Classifier notebooks prepare missing expanding folds when no saved studies would be overwritten. Notebook 01 starts a separate run; later studies use timestamped or fingerprinted result folders.
 
@@ -120,7 +120,7 @@ Both export notebooks explain all supported latest cases in bounded batches. The
 
 - The original classifiers train on 2025; longer-history LightGBM adds 2024. Compare matching evaluation rows and input hashes.
 - Three expanding folds select parameters by AP. January–March 2026 selects cutoffs; those classification metrics are apparent cutoff-selection results. April–June was previously inspected and is a retrospective test, not an untouched independent evaluation. One model's test results do not apply to another.
-- Read `11_deployment/deployment_selection.json` to identify the deployed model. Later comparisons do not replace its pin. Preserve existing November registrations and outcome restrictions; a retrospective refresh is not a timely archived forecast.
+- Read `11_deployment/deployment_selection.json` to identify the deployed model. Later comparisons do not replace its pin. Preserve original registrations and active outcome restrictions. The separate [8 December retirement record](research/november_2026_evaluation_retirement.json) releases only the identified older-model November comparison; it does not complete that evaluation. Notebook 13 records this retirement in new refresh metadata. Subsequent November access is not an untouched test, and a retrospective refresh is not a timely archived forecast.
 - Changing shops, sparse groups and unresolved source-review cases limit interpretation. Anomaly flags are review aids; SHAP explains model output rather than economic causes. Affordability benefits and user usefulness have not been established.
 
 `python -m pip check` checks dependency consistency. `prepare.py --verify-checkpoint` needs real saved artifacts to check compatibility. Syntax/dependency checks alone do not verify real-data execution; the repository has no standalone test suite. Saved notebook outputs document local runs, not fresh cloud executions.

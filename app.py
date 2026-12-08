@@ -75,6 +75,25 @@ def file_hash(path):
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
+def verify_refresh_registration_policy(refresh):
+    """Allow reserved observations only for the separately recorded retired comparison."""
+    if refresh.get("active_registered_period_loaded", False):
+        raise ValueError("Refresh opened an active registered period.")
+    if not refresh["registered_period_loaded"]:
+        return
+    path = REPOSITORY / "research" / "november_2026_evaluation_retirement.json"
+    retirement = refresh.get("evaluation_retirement")
+    if (not path.is_file() or not isinstance(retirement, dict)
+            or file_hash(path) != refresh.get("evaluation_retirement_sha256")
+            or read_json(path) != retirement
+            or retirement.get("schema_version") != 1
+            or retirement.get("status") != "retired_without_completing_planned_comparison"
+            or refresh.get("retired_registrations") != [retirement.get("registration_sha256")]
+            or not retirement.get("registration_sha256")
+            or pd.Timestamp(retirement["retired_on"]).date() > pd.Timestamp(refresh["generated_at"]).date()):
+        raise ValueError("Refresh lacks the matching dated retirement record.")
+
+
 def inside(folder, relative):
     """Resolve an export path within its run; never follow an unrelated folder."""
     path = (folder / relative).resolve()
@@ -180,8 +199,9 @@ def load_exports(run_name, signature):
         record = read_json(record_path)
         if file_hash(record_path.parent / "selected_daily_prices.parquet") != record["selected_sha256"]:
             raise ValueError("Refresh source cache changed. Restore its matching snapshot.")
+        verify_refresh_registration_policy(refresh)
         if (record["policy"]["end"] != str((pd.Timestamp(refresh["origin_week"]) + pd.Timedelta(days=6)).date())
-                or refresh["registered_period_loaded"] or refresh["model_fitted"] or refresh["cutoff_changed"]):
+                or refresh["model_fitted"] or refresh["cutoff_changed"]):
             raise ValueError("Refresh dates or frozen-model policy are inconsistent.")
         # Display the verified audit only; the dashboard does not read raw price rows.
         entry = {**entry, "refresh_audit": record["monthly_audit"],

@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "status": "retired_without_completing_planned_comparison",
+  "retired_on": "2026-12-08",
+  "registration_sha256": "dfb93a081d06a23e6ce0bc1106942b09271b4fb7c977bc4a568a0c8b1d308e08",
+  "outcome_start": "2026-11-02",
+  "outcome_end": "2026-11-29",
+  "reason": "The project owner discontinued the reserved comparison of two older models to prioritise the current dashboard and report. The original registration and frozen artifacts remain unchanged.",
+  "scope": "Release only this exact registration for dashboard observation refresh. This is not an evaluation, a new registration, or evidence of independent predictive accuracy.",
+  "exposure_note": "The saved registration records outcomes_loaded=false; this retirement does not independently verify all later access. November analysis must disclose any subsequent refresh access and must not be presented as the completed reserved comparison."
+}
