@@ -1,4 +1,5 @@
 """Read-only dashboard. Start with: python -m streamlit run app.py"""
+import base64
 import hashlib
 import inspect
 import json
@@ -1334,6 +1335,14 @@ def navigate(page):
 
 
 def home_page():
+    hero = REPOSITORY / "assets" / "illustrations" / "market-hero.png"
+    if hero.is_file():
+        image = base64.b64encode(hero.read_bytes()).decode("ascii")
+        st.markdown(f"""<style>
+            .st-key-home_headline {{background-image:
+                linear-gradient(90deg, rgba(5,14,24,.94) 0%, rgba(5,14,24,.78) 48%, rgba(5,14,24,.12) 100%),
+                url("data:image/png;base64,{image}");}}
+        </style>""", unsafe_allow_html=True)
     with st.container(key="home_headline"):
         st.markdown('<p class="eyebrow">HARGALENS / MALAYSIAN FOOD PRICE WATCH</p>', unsafe_allow_html=True)
         st.title("Local prices. A clearer picture.")
@@ -1400,8 +1409,15 @@ def main():
         h1, h2, h3 {color: #f0f5fa; letter-spacing: -.035em;}
         h1 {font-weight: 750;}
         .eyebrow {font-size: .72rem; letter-spacing: .16em; font-weight: 700; color: #66d6ca;}
-        .st-key-home_headline {padding: 1rem 0 1.8rem; max-width: 850px;}
-        .st-key-home_headline h1 {font-size: clamp(2.2rem, 4.5vw, 3.7rem); line-height: 1.1;}
+        .st-key-home_headline {padding: 2.8rem; min-height: 420px; margin-bottom: 1.5rem;
+            border: 1px solid #365363; border-radius: 24px; background-color: #101f2d;
+            background-size: cover; background-position: center right;
+            box-shadow: 0 18px 50px #00000030; justify-content: center;}
+        .st-key-home_headline h1 {max-width: 660px; font-size: clamp(2.2rem, 4.3vw, 3.65rem); line-height: 1.1;
+            color: #f2f7fb; text-shadow: 0 2px 18px #00000066;}
+        .st-key-home_headline [data-testid="stMarkdownContainer"] {max-width: 650px;}
+        .st-key-home_headline [data-testid="stCaptionContainer"] p {color: #c0d0df;}
+        .st-key-home_headline .eyebrow {color: #83e9dc;}
         [data-testid="stVerticalBlockBorderWrapper"] {border-radius: 18px; border-color: #2c4053; background: #101c2ab3;}
         [data-testid="stImage"] img {border-radius: 12px;}
         [data-testid="stMetric"] {background: #111e2c; padding: 1rem; border-radius: 14px; border: 1px solid #2b4155; border-top: 2px solid #56cfc1;}
@@ -1415,6 +1431,7 @@ def main():
         .signal-unusual {color: #dbc2ff; background: #372d4f;}
         @media (max-width: 640px) {
             .block-container {padding: 4rem 1rem 2rem;}
+            .st-key-home_headline {padding: 1.4rem; min-height: 440px; border-radius: 18px; background-position: 65% center;}
             [data-testid="stHorizontalBlock"] {flex-wrap: wrap;}
             [data-testid="stColumn"] {min-width: min(100%, 240px) !important; flex: 1 1 240px;}
         }
