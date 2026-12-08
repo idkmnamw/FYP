@@ -442,7 +442,7 @@ def snapshot_headline(latest, week, can_navigate):
         st.button("Explore recorded prices on the map", key="snapshot_open_map", on_click=open_map,
                   help="Opens Price map & playback with your current filters. Map colours show observed prices, not alert counts.")
     else:
-        st.caption("Open Price map & playback below to explore recorded prices with these filters.")
+        st.caption("Open the Price Map & Playback page to explore recorded prices with these choices.")
 
 
 def download_case_brief(row, history, explanations, model, refresh=None):
@@ -1147,7 +1147,7 @@ def local_price_explorer(history, latest, week, explanations, units, model):
 def global_explanation(importance):
     st.subheader("What the model tends to use overall (SHAP)")
     st.write("This is an overall summary across a saved reference sample. To understand one prediction, "
-             "use the Understand a prediction tab instead.")
+             "use the Understand a Prediction page instead.")
     if importance.empty:
         st.info("No saved overall SHAP summary is available.")
         return
@@ -1256,6 +1256,7 @@ def test_evaluation_summary(run, model, manifest):
 
 
 def model_and_coverage(entry, latest, history):
+    """Show fixed-period evidence and coverage across the full saved snapshot."""
     model = entry["forecast_model"]
     st.subheader("Evidence for the displayed forecasting model")
     version = model.get("display_name") or ("Longer history (2024–2025)" if model["version"] == "longer_2024_2025" else "Original 2025 reference")
@@ -1294,7 +1295,7 @@ def model_and_coverage(entry, latest, history):
             st.warning(f"Vegetables contributed {groups.loc['Vegetables', 'tp']/total:.1%} of correct validation alerts. "
                        "Overall performance does not establish reliable detection across all foods.")
         st.caption("Fixed validation period and selected cutoff; these metrics are not recomputed by dashboard filters.")
-    st.subheader("Coverage in your current filters")
+    st.subheader("Coverage across the saved snapshot")
     counts = latest.groupby("project_group").agg(supported_rows=("forecast_id", "size"),
         surge_alerts=("predicted_surge", "sum"), unusual_patterns=("is_anomaly", "sum"),
         cached_explanations=("has_cached_explanation", "sum")).reset_index()
@@ -1304,7 +1305,7 @@ def model_and_coverage(entry, latest, history):
         hide_index=True, width="stretch")
     st.caption("Group guidance summarises this model's saved January–March 2026 validation results. "
                "It is not a confidence estimate for an individual alert or a new period. Price history remains available for groups with weak evidence.")
-    st.caption(f"{history[SERIES].drop_duplicates().shape[0]:,} local series have eligible historical rows in these filters. Supported-row counts are not population coverage. Places/items outside this study cannot be assessed here.")
+    st.caption(f"{history[SERIES].drop_duplicates().shape[0]:,} local series have eligible historical rows across the saved snapshot. Supported-row counts are not population coverage. Places/items outside this study cannot be assessed here.")
     st.write("The separate anomaly detector uses a January–December 2025 reference. Its flags identify unusual patterns; there is no labelled anomaly ground truth to measure accuracy.")
     if "refresh" in entry:
         st.subheader("Source quality in the refreshed observations")
@@ -1365,8 +1366,9 @@ def home_page():
                 url("data:image/png;base64,{image}");}}
         </style>""", unsafe_allow_html=True)
     with st.container(key="home_headline"):
-        st.markdown('<p class="eyebrow">HARGALENS / MALAYSIAN FOOD PRICE WATCH</p>', unsafe_allow_html=True)
-        st.title("Local prices. A clearer picture.")
+        st.markdown('<p class="eyebrow">MALAYSIAN FOOD PRICE WATCH</p>', unsafe_allow_html=True)
+        st.title("HargaLens")
+        st.markdown("### Local prices. A clearer picture.")
         st.write("Explore recorded prices, review next-week signals and see what is behind each prediction.")
         st.caption("Historical research demonstration · These are not live warnings.")
         st.button("Start exploring →", type="primary", key="hero_start", on_click=navigate, args=(PAGES[1],))
@@ -1442,6 +1444,7 @@ def main():
             box-shadow: 0 18px 50px #00000030; justify-content: center;}
         .st-key-home_headline h1 {max-width: 660px; font-size: clamp(2.2rem, 4.3vw, 3.65rem); line-height: 1.1;
             color: #f2f7fb; text-shadow: 0 2px 18px #00000066;}
+        .st-key-home_headline h3 {font-size: clamp(1.35rem, 2.3vw, 1.9rem); line-height: 1.2; color: #d9e8f2;}
         .st-key-home_headline [data-testid="stMarkdownContainer"] {max-width: 650px;}
         .st-key-home_headline [data-testid="stCaptionContainer"] p {color: #c0d0df;}
         .st-key-home_headline .eyebrow {color: #83e9dc;}
