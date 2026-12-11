@@ -129,3 +129,7 @@ Both export notebooks explain all supported latest cases in bounded batches. The
 If exports are missing, restore the matching run first. With the required inputs, 11–12 can build exports; avoid restarting 01 merely to reopen the app. Keep model manifests, source hashes and previous evaluations unchanged.
 
 District boundaries are the unmodified 160-feature [DOSM source](https://github.com/dosm-malaysia/data-open/blob/21a78e98efd4cd9b022a27a1bf67d167076b7591/datasets/geodata/administrative_2_district.geojson), retrieved 28 October 2026, under the bundled [Open Data License](assets/DOSM-OPEN-DATA-LICENSE.md). See [the boundary file](assets/malaysia-districts.geojson). No official endorsement is implied.
+
+### Optional shortlist evidence
+
+[Research 14](research/14_priority_shortlist_analysis.ipynb) reads completed Research 12 predictions to report weekly top-25/50/100 alert precision. It does not fit, rescore or change the dashboard. Run in `.venv312` with the existing saved run; if multiple matching evaluations exist, set `EVALUATION_FOLDER` explicitly. Results are separate under `research/14_priority_shortlist_analysis/` in the active data run. Treat this as post-hoc analysis of the previously exposed April–June period, not a new independent evaluation or proof for every dashboard filter.
